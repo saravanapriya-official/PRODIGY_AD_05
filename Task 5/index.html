@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>QR Code Scanner</title>
+  <style>
+    :root{--bg:#0f172a;--card:#0b1220;--accent:#06b6d4;--muted:#94a3b8;--glass: rgba(255,255,255,0.03)}
+    html,body{height:100%;margin:0;font-family:Inter,ui-sans-serif,system-ui,Segoe UI,Roboto,Helvetica,Arial; background:linear-gradient(180deg,#071023 0%, #07162a 100%);color:#e6eef8}
+    .wrap{max-width:900px;margin:32px auto;padding:20px}
+    .card{background:var(--card);border-radius:12px;padding:18px;box-shadow:0 6px 30px rgba(2,6,23,0.6)}
+    h1{margin:0 0 12px;font-size:1.25rem}
+    .layout{display:grid;grid-template-columns:1fr 360px;gap:16px}
+    video{width:100%;height:100%;object-fit:cover;border-radius:8px;background:#000}
+    .video-wrap{aspect-ratio:16/10;overflow:hidden;border-radius:10px;border:1px solid rgba(255,255,255,0.04)}
+    .controls{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+    button{background:var(--accent);border:0;padding:8px 12px;border-radius:8px;color:#012;cursor:pointer;font-weight:600}
+    .secondary{background:var(--glass);color:var(--muted);border:1px solid rgba(255,255,255,0.03)}
+    .result{background:linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01));padding:12px;border-radius:10px;border:1px solid rgba(255,255,255,0.03)}
+    .result h3{margin:0 0 6px;font-size:0.95rem}
+    .chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+    .chip{background:rgba(255,255,255,0.03);padding:6px 10px;border-radius:999px;font-size:0.85rem}
+    .muted{color:var(--muted);font-size:0.9rem}
+    input[type=file]{display:none}
+    .footer{font-size:0.85rem;color:var(--muted);margin-top:10px}
+    a.link-button{display:inline-block;padding:8px 12px;border-radius:8px;text-decoration:none;background:transparent;border:1px solid rgba(255,255,255,0.06);color:var(--accent);font-weight:700}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>QR Code Scanner</h1>
+      <p class="muted">Scan QR codes using your device camera. The app displays the decoded content and offers context-aware actions (open URL, call, email, copy, or custom callback).</p>
+
+      <div class="layout" style="margin-top:16px">
+        <div>
+          <div class="video-wrap card" id="cameraCard">
+            <video id="video" autoplay playsinline></video>
+          </div>
+
+          <div class="controls">
+            <button id="startBtn">Start Camera</button>
+            <button id="stopBtn" class="secondary">Stop Camera</button>
+            <label class="secondary" id="uploadLabel" style="display:inline-block;padding:8px 12px;border-radius:8px;cursor:pointer">
+              Upload Image
+              <input type="file" id="fileInput" accept="image/*">
+            </label>
+            <button id="torchBtn" class="secondary">Toggle Torch</button>
+            <button id="pauseScanBtn" class="secondary">Pause Scan</button>
+          </div>
+
+          <p class="footer">Note: Camera access requires a secure context (HTTPS) or <strong>localhost</strong>. If camera doesn't start, try uploading an image.</p>
+        </div>
+
+        <div>
+          <div class="result">
+            <h3>Last scan</h3>
+            <div id="scanned" style="word-break:break-all;">— nothing yet —</div>
+
+            <div class="chips" id="actions"></div>
+
+            <div style="margin-top:12px;display:flex;gap:8px">
+              <button id="copyBtn" class="secondary">Copy</button>
+              <a id="openLinkBtn" class="link-button" href="#" target="_blank" style="display:none">Open link</a>
+            </div>
+          </div>
+
+          <div style="margin-top:12px" class="card">
+            <h3 style="margin-top:0">Scan log</h3>
+            <div id="log" style="max-height:240px;overflow:auto;padding-top:6px"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- QR Scanner library (uses WebAssembly worker). CDN used here -->
+  <script src="https://unpkg.com/qr-scanner/qr-scanner.umd.min.js"></script>
+  <script>
+    QrScanner.WORKER_PATH = 'https://unpkg.com/qr-scanner/qr-scanner-worker.min.js';
+
+    const video = document.getElementById('video');
+    const startBtn = document.getElementById('startBtn');
+    const stopBtn = document.getElementById('stopBtn');
+    const fileInput = document.getElementById('fileInput');
+    const scanned = document.getElementById('scanned');
+    const actions = document.getElementById('actions');
+    const copyBtn = document.getElementById('copyBtn');
+    const openLinkBtn = document.getElementById('openLinkBtn');
+    const log = document.getElementById('log');
+    const torchBtn = document.getElementById('torchBtn');
+    const pauseScanBtn = document.getElementById('pauseScanBtn');
+
+    let qrScanner = null;
+    let lastResult = null;
+    let streamTrack = null;
+    let scanningPaused = false;
+
+    function appendLog(text) {
+      const time = new Date().toLocaleTimeString();
+      const row = document.createElement('div');
+      row.textContent = `${time} — ${text}`;
+      log.prepend(row);
+    }
+
+    function isURL(text) {
+      try { new URL(text); return true; } catch (e) { return false; }
+    }
+
+    function parseActions(content) {
+      actions.innerHTML = '';
+      openLinkBtn.style.display = 'none';
+
+      if (!content) return;
+
+      if (isURL(content)) {
+        const a = document.createElement('button');
+        a.className = 'chip';
+        a.textContent = 'Open URL';
+        a.onclick = () => window.open(content, '_blank');
+        actions.appendChild(a);
+        openLinkBtn.href = content;
+        openLinkBtn.style.display = 'inline-block';
+
+        // 🔥 Auto-open URL
+        window.open(content, '_blank');
+      }
+
+      if (content.startsWith('mailto:')) {
+        const b = document.createElement('button');
+        b.className = 'chip';
+        b.textContent = 'Send email';
+        b.onclick = () => window.location.href = content;
+        actions.appendChild(b);
+
+        // 🔥 Auto-open email
+        window.location.href = content;
+      }
+
+      if (content.startsWith('tel:')) {
+        const b = document.createElement('button');
+        b.className = 'chip';
+        b.textContent = 'Call number';
+        b.onclick = () => window.location.href = content;
+        actions.appendChild(b);
+
+        // 🔥 Auto-dial
+        window.location.href = content;
+      }
+
+      if (/^BEGIN:VCARD/m.test(content)) {
+        const b = document.createElement('button');
+        b.className = 'chip';
+        b.textContent = 'Import contact (vCard)';
+        b.onclick = () => alert('vCard detected — you could parse and save it here.');
+        actions.appendChild(b);
+      }
+
+      const s = document.createElement('button');
+      s.className = 'chip';
+      s.textContent = 'Search text';
+      s.onclick = () => window.open('https://www.google.com/search?q=' + encodeURIComponent(content), '_blank');
+      actions.appendChild(s);
+    }
+
+    function handleResult(result) {
+      if (!result) return;
+      if (result === lastResult) return;
+      lastResult = result;
+      scanned.textContent = result;
+      appendLog(result);
+      parseActions(result);
+    }
+
+    async function startCamera() {
+      if (qrScanner) {
+        qrScanner.start();
+        return;
+      }
+
+      qrScanner = new QrScanner(video, result => handleResult(result), { returnDetailedScanResult: false });
+
+      try {
+        await qrScanner.start();
+        const s = video.srcObject;
+        if (s && s.getVideoTracks && s.getVideoTracks()[0]) streamTrack = s.getVideoTracks()[0];
+        appendLog('Camera started');
+      } catch (e) {
+        console.error(e);
+        appendLog('Camera failed to start: ' + e.message);
+        alert('Could not start camera. Make sure you allow camera access and are on HTTPS or localhost. You can also upload an image.');
+      }
+    }
+
+    function stopCamera() {
+      if (!qrScanner) return;
+      qrScanner.stop();
+      if (video.srcObject) {
+        video.srcObject.getTracks().forEach(t => t.stop());
+        video.srcObject = null;
+      }
+      appendLog('Camera stopped');
+    }
+
+    startBtn.addEventListener('click', startCamera);
+    stopBtn.addEventListener('click', stopCamera);
+
+    fileInput.addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      try {
+        const result = await QrScanner.scanImage(file, { returnDetailedScanResult: false });
+        handleResult(result);
+      } catch (err) {
+        alert('No QR code found in that image.');
+      }
+    });
+
+    copyBtn.addEventListener('click', async () => {
+      if (!lastResult) return;
+      try { await navigator.clipboard.writeText(lastResult); appendLog('Copied to clipboard'); } catch(e){ alert('Copy failed'); }
+    });
+
+    torchBtn.addEventListener('click', async () => {
+      if (!streamTrack) {
+        alert('Torch not available. Start camera first (and use a device with torch support).');
+        return;
+      }
+      const capabilities = streamTrack.getCapabilities && streamTrack.getCapabilities();
+      if (!capabilities || !capabilities.torch) { alert('Torch not supported by this device.'); return; }
+      try {
+        const settings = streamTrack.getSettings() || {};
+        const newValue = !settings.torch;
+        await streamTrack.applyConstraints({ advanced: [{ torch: newValue }]});
+      } catch (err) { alert('Torch toggle failed: ' + err.message); }
+    });
+
+    pauseScanBtn.addEventListener('click', () => {
+      if (!qrScanner) return;
+      scanningPaused = !scanningPaused;
+      if (scanningPaused) { qrScanner.pause(); pauseScanBtn.textContent = 'Resume Scan'; appendLog('Scan paused'); }
+      else { qrScanner.start(); pauseScanBtn.textContent = 'Pause Scan'; appendLog('Scan resumed'); }
+    });
+
+    window.addEventListener('load', () => {
+      if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') {
+        startCamera().catch(()=>{});
+      }
+    });
+
+    window.addEventListener('pagehide', () => { if (qrScanner) qrScanner.destroy(); });
+  </script>
+</body>
+</html>
